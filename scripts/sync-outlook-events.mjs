@@ -13,8 +13,9 @@ import {
   resolveMailFolderId,
   sanitizeFolderReference,
 } from './outlook-graph-utils.mjs';
+import { parseEventsHtml } from './parse-events-html.mjs';
 
-const outputPath = path.resolve('src/data/events.json');
+const outputPath = path.resolve('api/data/events.json');
 
 const rawFolderReference =
   process.env.EVENTS_MAIL_FOLDER_RAW ?? process.env.EVENTS_MAIL_FOLDER ?? process.env.EVENTS_MAIL_FOLDER_NAME ?? '';
@@ -360,7 +361,44 @@ function parseEventRow(cells, headerMap, fallbackIndex, options = {}) {
   };
 }
 
-function parseEventsFromHtml(html) {
+function deriveDefaultYear({ attachmentName = '', subject = '' } = {}) {
+  const attachmentYear = String(attachmentName).match(/\b(20\d{2})\b/);
+  const subjectYear = String(subject).match(/\b(20\d{2})\b/);
+  return Number(attachmentYear?.[1] || subjectYear?.[1] || new Date().getFullYear());
+}
+
+function parseEventsFromHtml(html, { attachmentName = '', subject = '' } = {}) {
+  try {
+    const parsed = parseEventsHtml(html, { defaultYear: deriveDefaultYear({ attachmentName, subject }) });
+    return parsed.map((event) => {
+      const adapted = {
+        title: event.title,
+        organization: event.organizer || '',
+        format: event.format || '',
+        category: inferWorkSchedule('', event.time || '') === 'fuera_horario' ? 'Fuera de horario laboral' : 'Horario laboral',
+        startDate: event.start,
+        endDate: event.end || event.start,
+        timezone: event.timezone || 'Europe/Madrid',
+        workSchedule: inferWorkSchedule('', event.time || ''),
+        url: event.url || '',
+        cta: 'Abrir',
+        source: config.source,
+        tags: [],
+        dateText: event.start,
+        timeText: event.time || '',
+      };
+      const idSeed = [adapted.title, adapted.organization, adapted.startDate, adapted.endDate, adapted.format, adapted.url, adapted.category]
+        .filter(Boolean)
+        .join('|');
+      return { id: `event-${slugify(idSeed)}`, ...adapted };
+    });
+  } catch (error) {
+    console.error(`[Outlook events] diagnóstico parser: ${error.message}`);
+    throw error;
+  }
+}
+
+function legacyParseEventsFromHtml(html) {
   const preview = String(html).slice(0, 240).replace(/\s+/g, ' ');
   console.log(`[Outlook events] preview HTML adjunto: ${preview}`);
   const defaultYear = extractYearFromHtml(html);
@@ -501,7 +539,7 @@ async function loadEventSources() {
   if (config.fixturePath) {
     const html = await loadTextFile(path.resolve(config.fixturePath));
     console.log(`[Outlook events] Usando fixture local: ${config.fixturePath}`);
-    return parseEventsFromHtml(html);
+    return parseEventsFromHtml(html, { attachmentName: path.basename(config.fixturePath) });
   }
 
   const accessToken = await getAccessToken('EVENTS', 'EVENTS');
@@ -558,7 +596,7 @@ async function loadEventSources() {
     throw new Error(`HTML attachment "${htmlAttachment.name}" has no readable content.`);
   }
 
-  return parseEventsFromHtml(html);
+  return parseEventsFromHtml(html, { attachmentName: htmlAttachment.name, subject: selectedMessage.subject });
 }
 
 function normalizeEvents(events) {
@@ -597,3 +635,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exitCode = 1;
   });
 }
+
+export { deriveDefaultYear, parseEventsFromHtml };

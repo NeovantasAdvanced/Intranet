@@ -10,6 +10,7 @@
     "sync:sharepoint": "node scripts/sync-sharepoint-catalog.mjs",
     "sync:news": "node scripts/sync-outlook-news.mjs",
     "sync:events": "node scripts/sync-outlook-events.mjs",
+    "test:events-parser": "node scripts/tests/outlook-events-parser.mjs",
     "test:news-subject": "node scripts/tests/news-subject-selection.mjs",
     "test:folder-normalization": "node scripts/tests/folder-normalization.mjs",
     "test:news-parser": "node scripts/tests/news-html-parser.mjs",

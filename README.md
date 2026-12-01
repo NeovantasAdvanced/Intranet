@@ -138,7 +138,7 @@ Guia operativa: `docs/outlook-news-sync.md`.
 
 ## Sincronizacion de eventos Outlook
 
-El workflow `.github/workflows/sync-outlook-events.yml` puede actualizar `src/data/events.json` leyendo correos de Outlook con Microsoft Graph. Esta integracion esta pensada para los correos mensuales con asunto similar a `Eventos de junio` y un adjunto HTML con tablas de eventos.
+El workflow `.github/workflows/sync-outlook-events.yml` puede actualizar `api/data/events.json` leyendo correos de Outlook con Microsoft Graph. Esta integracion esta pensada para los correos mensuales con asunto similar a `Eventos de junio` y un adjunto HTML con tablas de eventos.
 
 El script extrae eventos desde el HTML, normaliza fechas a ISO y deja campos preparados para que el frontend distinga entre proximos, pasados y eventos de hoy.
 
@@ -309,7 +309,7 @@ git push origin v1.0.0
 
 - Revisar `.github/workflows/sync-outlook-events.yml`.
 - Ejecutar manualmente el workflow si hace falta.
-- El resultado se guarda en `src/data/events.json`.
+- El resultado se guarda en `api/data/events.json`.
 
 ### Variables necesarias
 
