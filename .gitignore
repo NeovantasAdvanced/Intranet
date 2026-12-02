@@ -6,3 +6,5 @@ dist
 .DS_Store
 Thumbs.db
 *.log
+.tmp-neo-project-catalog/
+.tmp-neo-project-catalog-test/

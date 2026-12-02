@@ -9,6 +9,8 @@ const { makeDocumentContext } = require('../_shared/knowledge-context.cjs');
 const publicKnowledge = require('../_shared/public-knowledge.cjs');
 const publicSearch = require('../_shared/public-knowledge-search.cjs');
 const { NEO_SYSTEM_INSTRUCTIONS, NEO_IDENTITY_CONTEXT, OUT_OF_SCOPE_MESSAGE, classifyQuestion, classifyScope, isIdentityQuestion, isNeoIdentityQuestion, isFiveCQuestion } = require('../_shared/neo-persona.cjs');
+const projectCatalog = require('../_shared/project-catalog-storage.cjs');
+const projectSearch = require('../_shared/project-catalog-search.cjs');
 
 const MAX_QUESTION_LENGTH = 1000;
 const MAX_MESSAGES = 6;
@@ -49,7 +51,16 @@ function makeRequestInstructions(expectedType) {
       : expectedType === 'corporate-identity'
       ? 'Distingue la identidad de Neo de la identidad de Neovantas. No cites la identidad de Neo como prueba de servicios o capacidades corporativas que no aparezcan en el contexto. Si falta información oficial, responde prudentemente sin inventar.'
       : 'Responde directamente y de forma natural. Para planes de implantación, cubre fases, actividades, entregables y KPIs de forma concisa, priorizando cobertura frente a detalle excesivo. No añadas advertencias genéricas sobre falta de documentación cuando no sean necesarias. Marca como recomendación o hipótesis solo cuando exista riesgo real de confundirla con un hecho o política interna.';
-  return `${NEO_SYSTEM_INSTRUCTIONS}\n\nCriterio para esta consulta: ${mode}`;
+  return `${NEO_SYSTEM_INSTRUCTIONS}\n\nCriterio para esta consulta: ${mode}\n\nCuando uses proyectos, distingue explícitamente datos del catálogo de recomendaciones propias. No conviertas impactos registrados en resultados demostrados ni completes campos ausentes. No inventes projectId, rutas ni URLs; usa solo referencias recibidas.`;
+}
+function projectFeatureEnabled() { return projectCatalog.getProjectCatalogConfig().enabled; }
+function projectQuestion(question) { return /\b(proyecto|experiencia|cliente|sector|cobranza|cobro|retenci[oó]n|ventas|speech analytics|sesgo|sesgos|metodolog[ií]a|argumentario|impacto|resultado|responsable|propuesta|oportunidad|caso similar|referencia)\b/i.test(question); }
+async function authorizeProjectCatalog(principal) {
+  if (!projectFeatureEnabled()) return { allowed: false, reason: 'disabled' };
+  const neo = await authorizePrincipal(principal, 'neo');
+  if (!neo.allowed) return { allowed: false, reason: 'neo-access-required' };
+  const repositories = await authorizePrincipal(principal, 'repositories');
+  return repositories.allowed ? { allowed: true, reason: 'neo-and-repositories' } : { allowed: false, reason: 'repositories-access-required' };
 }
 function validateModelAnswer(data, results, expectedType) {
   if (!data || typeof data.answer !== 'string' || !data.answer.trim() || !Array.isArray(data.references)) return null;
@@ -57,7 +68,7 @@ function validateModelAnswer(data, results, expectedType) {
   const allowed = new Map(results.map((result) => [`${result.document}\0${result.fragmentId}`, result])); const references = [];
   for (const reference of data.references) {
     const result = reference && allowed.get(`${reference.document}\0${reference.fragmentId}`);
-    if (result && !references.some((item) => item.fragmentId === result.fragmentId && item.document === result.document)) references.push({ document: result.document, fragmentId: result.fragmentId, page: result.page ?? null, ...(result.sourceType ? { sourceType: result.sourceType } : {}), ...(result.title ? { title: result.title } : {}), ...(result.url ? { url: result.url } : {}) });
+    if (result && !references.some((item) => item.fragmentId === result.fragmentId && item.document === result.document)) references.push({ document: result.document, fragmentId: result.fragmentId, page: result.page ?? null, ...(result.sourceType ? { sourceType: result.sourceType } : {}), ...(result.title ? { title: result.title } : {}), ...(result.url ? { url: result.url } : {}), ...(result.folderUrl ? { folderUrl: result.folderUrl } : {}), ...(result.projectId ? { projectId: result.projectId, client: result.client ?? null, year: result.year ?? null, responsible: result.responsible ?? null, route: result.route ?? null, linkStatus: result.linkStatus ?? 'not-found' } : {}), ...(result.aggregate ? { aggregate: result.aggregate } : {}) });
   }
   const answerType = ['internal-document', 'corporate-identity', 'corporate-web', 'general-knowledge', 'reasoned-advice', 'mixed'].includes(data.answerType) ? data.answerType : expectedType;
   const requiresReference = ['internal-document', 'mixed', 'corporate-web'].includes(expectedType);
@@ -71,6 +82,7 @@ module.exports = async function knowledgeAsk(context, req) {
   const principal = getPrincipalFromRequest(req);
   if (!principal) return send(context, 401, { ok: false, answerStatus: 'authentication-required' });
   if (!(await authorizePrincipal(principal, 'neo')).allowed) return send(context, 403, { ok: false, answerStatus: 'neo-access-required' });
+  const projectAuthorization = await authorizeProjectCatalog(principal);
   const body = parseBody(req?.body);
   if (!body) return send(context, 400, { ok: false, answerStatus: 'invalid-request' });
   const question = typeof body.question === 'string' ? body.question.trim() : '';
@@ -86,6 +98,19 @@ module.exports = async function knowledgeAsk(context, req) {
   try {
     phase = 'retrieval';
     let results = [];
+    let projectEvidence = [];
+    if (projectAuthorization.allowed && projectQuestion(question)) {
+      try {
+        const loadedProjects = await projectCatalog.loadPublishedProjectCatalog();
+        const correspondenceById = new Map((loadedProjects.correspondences || []).map((item) => [item.projectId, item]));
+        const found = projectSearch.searchProjects(loadedProjects.catalog.projects, question, { limit: 8 });
+        projectEvidence = found.results.map((item) => projectSearch.toProjectResult(item.project, item.score, item.matchedFields, correspondenceById.get(item.project.projectId)));
+        if (found.aggregate) projectEvidence.unshift({ sourceType: 'project-catalog-aggregate', document: `Catálogo de proyectos · agregado por ${found.aggregate.dimension}`, fragmentId: `aggregate-${found.aggregate.dimension}`, text: `Agregado calculado en backend por ${found.aggregate.dimension}: ${found.aggregate.values.map((item) => `${item.value}: ${item.count}`).join('; ')}`, aggregate: found.aggregate, score: 100 });
+        results.push(...projectEvidence);
+      } catch (error) {
+        context.log?.(`[knowledge-ask] project-catalog-unavailable ${error?.code || 'storage-error'}`);
+      }
+    }
     const identityQuestion = initialScope === 'corporate-identity' || isIdentityQuestion(question, history);
     const neoIdentityQuestion = isNeoIdentityQuestion(question);
     const needsDocuments = initialScope === 'internal' || (identityQuestion && !neoIdentityQuestion);
@@ -97,7 +122,7 @@ module.exports = async function knowledgeAsk(context, req) {
         const client = knowledgeIndex.createIndexReadContainerClient();
         const loaded = await search.loadPublishedIndexes(client);
         const internalResults = search.searchIndexes(loaded.indexes, internalQuery, { candidateLimit: 15, maxResults: 5, expandNeighbors: true });
-        results = internalResults.map((result) => ({ ...result, sourceType: 'internal-document' }));
+        results = [...results, ...internalResults.map((result) => ({ ...result, sourceType: 'internal-document' }))];
       }
       resultCount = results.length;
       if (classifyQuestion(question, results) === 'out-of-scope') return send(context, 200, { ok: true, answer: OUT_OF_SCOPE_MESSAGE, references: [], sourceCount: 0, answerStatus: 'out-of-scope', answerType: 'reasoned-advice' });
@@ -125,19 +150,21 @@ module.exports = async function knowledgeAsk(context, req) {
     contextResultCount = results.length;
     const contextText = makeDocumentContext(results, config.maxContextChars).text;
     const hasPublicEvidence = results.some((result) => result.sourceType === 'corporate-web');
+    const hasProjectEvidence = results.some((result) => result.sourceType === 'project-catalog' || result.sourceType === 'project-catalog-aggregate');
     const hasInternalEvidence = results.some((result) => result.sourceType === 'internal-document' || !result.sourceType);
-    const expectedType = hasPublicEvidence && hasInternalEvidence ? 'mixed' : hasPublicEvidence ? 'corporate-web' : hasInternalEvidence ? 'internal-document' : identityQuestion ? 'corporate-identity' : 'general-knowledge';
+    const expectedType = hasPublicEvidence && (hasInternalEvidence || hasProjectEvidence) ? 'mixed' : hasProjectEvidence && (hasInternalEvidence || hasPublicEvidence) ? 'mixed' : hasPublicEvidence ? 'corporate-web' : hasInternalEvidence || hasProjectEvidence ? 'internal-document' : identityQuestion ? 'corporate-identity' : 'general-knowledge';
     phase = 'generation';
+    const historyForModel = projectFeatureEnabled() && !projectAuthorization.allowed ? history.filter((message) => message.role === 'user') : history;
     const generationStartedAt = Date.now();
     let modelResponse;
     try {
-      modelResponse = await askOpenAI({ question, context: contextText, instructions: makeRequestInstructions(expectedType), config, log: (entry) => context.log?.(entry), history: makeHistory(history) });
+      modelResponse = await askOpenAI({ question, context: contextText, instructions: makeRequestInstructions(expectedType), config, log: (entry) => context.log?.(entry), history: makeHistory(historyForModel) });
     } catch (error) {
       const remaining = 35000 - (Date.now() - generationStartedAt);
       if (error?.code !== 'OPENAI_INCOMPLETE_RESPONSE' || error?.incompleteReason !== 'max_output_tokens' || remaining < 5000) throw error;
       const retryConfig = { ...config, maxOutputTokens: Math.min(config.maxOutputTokens + 1000, 4000), timeoutMs: Math.min(config.timeoutMs, remaining) };
       logDiagnostic(context, { requestId: diagnosticId, phase: 'generation-retry', finalStatus: null, errorCode: 'OPENAI_INCOMPLETE_RESPONSE', incompleteReason: error.incompleteReason, retry: true, retryMaxOutputTokens: retryConfig.maxOutputTokens });
-      modelResponse = await askOpenAI({ question, context: contextText, instructions: makeRequestInstructions(expectedType), config: retryConfig, log: (entry) => context.log?.(entry), history: makeHistory(history) });
+      modelResponse = await askOpenAI({ question, context: contextText, instructions: makeRequestInstructions(expectedType), config: retryConfig, log: (entry) => context.log?.(entry), history: makeHistory(historyForModel) });
     }
     openAIStatus = modelResponse?.data?.status ?? 'completed';
     phase = 'validation';
@@ -162,3 +189,5 @@ module.exports.validateHistory = validateHistory;
 module.exports.validateModelAnswer = validateModelAnswer;
 module.exports.makeContext = (results, maxChars) => makeDocumentContext(results, maxChars).text;
 module.exports.makeRequestInstructions = makeRequestInstructions;
+module.exports.projectFeatureEnabled = projectFeatureEnabled;
+module.exports.projectQuestion = projectQuestion;
