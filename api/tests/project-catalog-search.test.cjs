@@ -16,6 +16,9 @@ assert.ok(resultIds('¿Qué proyectos tenemos para bbva?').includes('proj-bbva')
 assert.ok(resultIds('¿Qué resultados hemos conseguido en proyectos de recobro?').includes('proj-recobro'));
 assert.deepEqual(resultIds('¿Dónde puedo encontrar los materiales de los proyectos de AXA?').sort(), ['proj-axa', 'proj-axa-2']);
 assert.ok(resultIds('Tengo una oportunidad con una aseguradora que quiere mejorar la retención de clientes. ¿Qué experiencias previas podemos aprovechar?').length > 0);
+assert.ok(resultIds('¿Qué experiencia tenemos evitando bajas de clientes en seguros?').includes('proj-axa'));
+assert.ok(resultIds('¿Hemos trabajado en fidelización de asegurados?').includes('proj-axa'));
+assert.ok(resultIds('¿Qué proyectos pueden servir de referencia para reducir cancelaciones de pólizas?').includes('proj-axa'));
 assert.deepEqual(resultIds('¿Cuáles son las condiciones de teletrabajo en Neovantas?'), []);
 assert.ok(resultIds('¿Y cuáles fueron los resultados? BBVA').includes('proj-bbva'));
 assert.ok(resultIds('¿Quién fue el responsable? BBVA').includes('proj-bbva'));
@@ -47,4 +50,7 @@ const reference = search.toProjectResult(projects[0], 10, ['client'], { status: 
 assert.equal(reference.folderUrl, 'https://sharepoint.test/folder');
 assert.equal(reference.url, undefined);
 assert.equal(reference.projectId, 'proj-axa');
+assert.match(reference.text, /carpeta del cliente/);
+const documentReference = search.toProjectResult(projects[0], 10, ['client'], { status: 'exact', sharePointUrl: 'https://sharepoint.test/document' });
+assert.match(documentReference.text, /enlace verificado al documento/);
 console.log('project catalog search tests passed');
