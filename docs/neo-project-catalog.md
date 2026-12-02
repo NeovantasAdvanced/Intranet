@@ -42,6 +42,10 @@ La autorización reutilizará inicialmente el permiso backend `neo` para consult
 
 La integración de consultas usa `api/_shared/project-catalog-storage.cjs` y `api/_shared/project-catalog-search.cjs`. Se activa únicamente cuando `PROJECT_CATALOG_ENABLED=true` y el usuario pasa ambas autorizaciones backend: `neo` y `repositories`. La configuración de lectura utiliza `PROJECT_CATALOG_STORAGE_ACCOUNT`, `PROJECT_CATALOG_CONTAINER` y `PROJECT_CATALOG_READ_SAS_TOKEN`; si no se indican, se reutilizan como fallback las variables de lectura del índice privado existente.
 
+La recuperación ya no depende de una lista fija de palabras de intención. Cuando el catálogo está autorizado se consulta la versión cacheada y el motor construye vocabulario dinámico de clientes, sectores, países, responsables, áreas, productos, sesgos y keywords. La relevancia exige coincidencias con ese vocabulario; las preguntas ajenas al catálogo devuelven cero proyectos y no añaden contexto de proyecto a OpenAI. Se aplican normalización de acentos, variantes singulares/plurales y sinónimos de dominio.
+
+Las agregaciones se calculan antes de limitar los ejemplos. Cada resultado agregado incluye `total` del catálogo, `matchedCount` tras filtros y la distribución calculada. La respuesta debe citar la referencia agregada validada; los ejemplos recuperados no pueden presentarse como el total.
+
 La caché vive solo en memoria de la instancia de Functions, dura un minuto y vuelve a leer `project-catalog/current.json` para detectar un cambio de versión. Si el catálogo falla, la recuperación documental existente continúa sin resultados de proyectos. No se registran proyectos, impactos, rutas ni URLs en los logs de diagnóstico.
 
 Para publicar posteriormente, se debe subir primero la versión calculada bajo `project-catalog/versions/<hash>/`, validar sus tres JSON y actualizar `project-catalog/current.json` con `ifMatch` sobre el ETag actual. La publicación no debe cambiar el manifiesto si falla cualquiera de los pasos.
