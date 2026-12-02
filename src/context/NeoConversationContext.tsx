@@ -1,6 +1,6 @@
 import { createContext, useContext, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 
-export type Reference = { document: string; page?: number | null; url?: string };
+export type Reference = { document: string; page?: number | null; url?: string; folderUrl?: string; sourceType?: string; projectId?: string; title?: string; client?: string | null; year?: string | null; responsible?: string | null; route?: string | null; linkStatus?: string; aggregate?: { dimension: string; values: Array<{ value: string; count: number }> } };
 export type ResponsePayload = { answer?: string; answerStatus?: string; answerType?: string; references?: Reference[] };
 export type NeoMessage = { id: number; question: string; response?: ResponsePayload; error?: boolean };
 
