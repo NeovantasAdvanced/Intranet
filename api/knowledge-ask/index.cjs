@@ -53,8 +53,18 @@ function makeRequestInstructions(expectedType) {
       : 'Responde directamente y de forma natural. Para planes de implantación, cubre fases, actividades, entregables y KPIs de forma concisa, priorizando cobertura frente a detalle excesivo. No añadas advertencias genéricas sobre falta de documentación cuando no sean necesarias. Marca como recomendación o hipótesis solo cuando exista riesgo real de confundirla con un hecho o política interna.';
   return `${NEO_SYSTEM_INSTRUCTIONS}\n\nCriterio para esta consulta: ${mode}\n\nCuando uses proyectos, distingue explícitamente datos del catálogo de recomendaciones propias. No conviertas impactos registrados en resultados demostrados ni completes campos ausentes. No inventes projectId, rutas ni URLs; usa solo referencias recibidas.`;
 }
+function normalizedClaimText(value) { return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' '); }
+function aggregateAnswerIsConsistent(answer, aggregateResults) {
+  return aggregateResults.every((result) => {
+    const aggregate = result.aggregate;
+    if (!aggregate || !Array.isArray(aggregate.values)) return false;
+    const text = normalizedClaimText(answer);
+    const valuesValid = aggregate.values.every((item) => text.includes(normalizedClaimText(item.value)) && new RegExp(`\\b${item.count}\\b`).test(text));
+    const totalMentioned = /\btotal\b|\bregistros\b|\bproyectos\b/.test(text);
+    return valuesValid && (!totalMentioned || new RegExp(`\\b${aggregate.matchedCount}\\b`).test(text) || new RegExp(`\\b${aggregate.total}\\b`).test(text));
+  });
+}
 function projectFeatureEnabled() { return projectCatalog.getProjectCatalogConfig().enabled; }
-function projectQuestion(question) { return /\b(proyecto|experiencia|cliente|sector|cobranza|cobro|retenci[oó]n|ventas|speech analytics|sesgo|sesgos|metodolog[ií]a|argumentario|impacto|resultado|responsable|propuesta|oportunidad|caso similar|referencia)\b/i.test(question); }
 async function authorizeProjectCatalog(principal) {
   if (!projectFeatureEnabled()) return { allowed: false, reason: 'disabled' };
   const neo = await authorizePrincipal(principal, 'neo');
@@ -72,7 +82,10 @@ function validateModelAnswer(data, results, expectedType) {
   }
   const answerType = ['internal-document', 'corporate-identity', 'corporate-web', 'general-knowledge', 'reasoned-advice', 'mixed'].includes(data.answerType) ? data.answerType : expectedType;
   const requiresReference = ['internal-document', 'mixed', 'corporate-web'].includes(expectedType);
-  const answerStatus = data.answerStatus === 'answered' && (!requiresReference || references.length > 0) ? 'answered' : 'insufficient-evidence';
+  const aggregateResults = results.filter((result) => result.sourceType === 'project-catalog-aggregate');
+  const hasAggregateReference = aggregateResults.length === 0 || references.some((reference) => aggregateResults.some((result) => result.document === reference.document && result.fragmentId === reference.fragmentId));
+  const aggregateAnswerValid = aggregateResults.length === 0 || aggregateAnswerIsConsistent(data.answer, aggregateResults);
+  const answerStatus = data.answerStatus === 'answered' && (!requiresReference || references.length > 0) && hasAggregateReference && aggregateAnswerValid ? 'answered' : 'insufficient-evidence';
   return { answer: answerStatus === 'answered' || (answerStatus === 'insufficient-evidence' && references.length > 0) ? data.answer : INSUFFICIENT, references, sourceCount: references.length, answerStatus, answerType };
 }
 
@@ -99,13 +112,14 @@ module.exports = async function knowledgeAsk(context, req) {
     phase = 'retrieval';
     let results = [];
     let projectEvidence = [];
-    if (projectAuthorization.allowed && projectQuestion(question)) {
+    if (projectAuthorization.allowed) {
       try {
         const loadedProjects = await projectCatalog.loadPublishedProjectCatalog();
         const correspondenceById = new Map((loadedProjects.correspondences || []).map((item) => [item.projectId, item]));
-        const found = projectSearch.searchProjects(loadedProjects.catalog.projects, question, { limit: 8 });
+        const projectQuery = [question, ...history.filter((message) => message.role === 'user').slice(-3).map((message) => message.content)].join(' ');
+        const found = projectSearch.searchProjects(loadedProjects.catalog.projects, projectQuery, { limit: 8 });
         projectEvidence = found.results.map((item) => projectSearch.toProjectResult(item.project, item.score, item.matchedFields, correspondenceById.get(item.project.projectId)));
-        if (found.aggregate) projectEvidence.unshift({ sourceType: 'project-catalog-aggregate', document: `Catálogo de proyectos · agregado por ${found.aggregate.dimension}`, fragmentId: `aggregate-${found.aggregate.dimension}`, text: `Agregado calculado en backend por ${found.aggregate.dimension}: ${found.aggregate.values.map((item) => `${item.value}: ${item.count}`).join('; ')}`, aggregate: found.aggregate, score: 100 });
+        if (found.aggregate) projectEvidence.unshift({ sourceType: 'project-catalog-aggregate', document: `Catálogo de proyectos · agregado por ${found.aggregate.dimension}`, fragmentId: `aggregate-${found.aggregate.dimension}`, text: `Agregado calculado en backend. Total de registros del catálogo: ${found.aggregate.total}. Registros coincidentes con los filtros: ${found.aggregate.matchedCount}. Distribución por ${found.aggregate.dimension}: ${found.aggregate.values.map((item) => `${item.value}: ${item.count}`).join('; ')}. No interpretes los ejemplos mostrados como el total.`, aggregate: found.aggregate, score: 100 });
         results.push(...projectEvidence);
       } catch (error) {
         context.log?.(`[knowledge-ask] project-catalog-unavailable ${error?.code || 'storage-error'}`);
@@ -190,4 +204,3 @@ module.exports.validateModelAnswer = validateModelAnswer;
 module.exports.makeContext = (results, maxChars) => makeDocumentContext(results, maxChars).text;
 module.exports.makeRequestInstructions = makeRequestInstructions;
 module.exports.projectFeatureEnabled = projectFeatureEnabled;
-module.exports.projectQuestion = projectQuestion;
