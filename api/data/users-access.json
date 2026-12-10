@@ -8,5 +8,18 @@
       "admin": true,
       "repositories": true
     }
+  },
+  {
+    "name": "Maria Lopez Sanchez",
+    "email": "mlopez@neovantas.com",
+    "department": "",
+    "jobTitle": "Behavioral Economics Manager & Head of Innovation",
+    "status": "active",
+    "permissions": {
+      "intranet": true,
+      "repositories": true,
+      "neo": false,
+      "admin": false
+    }
   }
 ]
